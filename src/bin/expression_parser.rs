@@ -1,8 +1,8 @@
-extern crate two_timer;
-
-use two_timer::{parse, Config};
-use std::env;
-use chrono::Local;
+use {
+    chrono::Local,
+    std::env,
+    two_timer::{Config, parse},
+};
 
 fn main() {
     let mut args = env::args();
@@ -17,5 +17,9 @@ fn main() {
     let res = parse(&parse_str, config).unwrap();
 
     println!("start: {:?}, end: {:?}", res.0, res.1);
-    println!("start_local: {:?}, end_local: {:?}", res.0.with_timezone(&Local), res.1.with_timezone(&Local));
+    println!(
+        "start_local: {:?}, end_local: {:?}",
+        res.0.with_timezone(&Local),
+        res.1.with_timezone(&Local)
+    );
 }

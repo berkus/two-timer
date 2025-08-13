@@ -13,9 +13,7 @@ separated by a preposition such as "to", "through", "up to", or "until".
 # Example
 
 ```rust
-extern crate two_timer;
 use two_timer::{parse, Config};
-extern crate chrono;
 use chrono::Local;
 
 pub fn main() {
@@ -98,11 +96,11 @@ are
 
 1. a fully-specified expression in a pair will provide the context for the other expression
 2. a relative expression will be interpreted as appropriate given its order -- the second expression
-describes a time after the first
+   describes a time after the first
 3. if neither expression is fully-specified, the first will be interpreted relative to "now" and the
-second relative to the first
+   second relative to the first
 4. a moment interpreted relative to "now" will be assumed to be before now unless the configuration
-parameter `default_to_past` is set to `false`, in which case it will be assumed to be after now
+   parameter `default_to_past` is set to `false`, in which case it will be assumed to be after now
 
 The rules of interpretation for relative time expressions in ranges will likely be refined further
 in the future.
@@ -195,303 +193,293 @@ only the typical expressions used with JobLog, falling back on the full grammar 
    * now
    * today
    * yesterday
-});
 
 */
 
 #![recursion_limit = "1024"]
-#[macro_use]
-extern crate pidgin;
-#[macro_use]
-extern crate lazy_static;
-extern crate chrono;
-extern crate serde_json;
-use chrono::{Datelike, Duration, Timelike, Weekday, DateTime, TimeZone, Date};
-use pidgin::{Grammar, Match, Matcher};
-use regex::Regex;
 
-lazy_static! {
-    // making this public is useful for testing, but best to keep it hidden to
-    // limit complexity and commitment
-    #[doc(hidden)]
-    pub static ref GRAMMAR: Grammar = grammar!{
-        (?ibBw)
+use {
+    chrono::{Date, DateTime, Datelike, Duration, TimeZone, Timelike, Weekday},
+    pidgin::{Grammar, Match, Matcher, grammar},
+    regex::Regex,
+    std::sync::LazyLock,
+};
 
-        TOP -> r(r"\A") <time_expression> r(r"\z")
+// making this public is useful for testing, but best to keep it hidden to
+// limit complexity and commitment
+#[doc(hidden)]
+pub static GRAMMAR: LazyLock<Grammar> = LazyLock::new(|| {
+    grammar! {
+            (?ibBw)
 
-        // non-terminal patterns
-        // these are roughly ordered by dependency
+            TOP -> r(r"\A") <time_expression> r(r"\z")
 
-        time_expression => <universal> | <particular>
+            // non-terminal patterns
+            // these are roughly ordered by dependency
 
-        particular => <one_time> | <two_times>
+            time_expression => <universal> | <particular>
 
-        one_time => ("on")? <moment_or_period>
+            particular => <one_time> | <two_times>
 
-        two_times -> ("from")? <moment_or_period> <to> <moment_or_period> | <since_time>
+            one_time => ("on")? <moment_or_period>
 
-        since_time -> <since> <clusivity>? <moment_or_period>
+            two_times -> ("from")? <moment_or_period> <to> <moment_or_period> | <since_time>
 
-        clusivity -> ("the") <terminus> ("of")
+            since_time -> <since> <clusivity>? <moment_or_period>
 
-        terminus => <beginning> | <end>
+            clusivity -> ("the") <terminus> ("of")
 
-        to => <up_to> | <through>
+            terminus => <beginning> | <end>
 
-        moment_or_period => <moment> | <period>
+            to => <up_to> | <through>
 
-        period => <named_period> | <specific_period>
+            moment_or_period => <moment> | <period>
 
-        specific_period => <modified_period> | <month_and_year> | <year> | <relative_period>
+            period => <named_period> | <specific_period>
 
-        modified_period -> <modifier>? <modifiable_period>
+            specific_period => <modified_period> | <month_and_year> | <year> | <relative_period>
 
-        modifiable_period => [["week", "month", "year", "weekend"]] | <a_month> | <a_day>
+            modified_period -> <modifier>? <modifiable_period>
 
-        month_and_year -> <a_month> <year>
+            modifiable_period => [["week", "month", "year", "weekend"]] | <a_month> | <a_day>
 
-        year => <short_year> | ("-")? <n_year>
-        year -> <suffix_year> <year_suffix>
+            month_and_year -> <a_month> <year>
 
-        year_suffix => <ce> | <bce>
+            year => <short_year> | ("-")? <n_year>
+            year -> <suffix_year> <year_suffix>
 
-        relative_period -> <count> <displacement> <ago> | <count> <displacement> <from_now> | <in_or_at> <count> <displacement> <from_now>?
+            year_suffix => <ce> | <bce>
 
-        count => r(r"[1-9][0-9]*") | <a_count> | <a_single>
+            relative_period -> <count> <displacement> <ago> | <count> <displacement> <from_now> | <in_or_at> <count> <displacement> <from_now>?
 
-        named_period => <a_day> | <a_month>
+            count => r(r"[1-9][0-9]*") | <a_count> | <a_single>
 
-        moment -> <adjustment>? <point_in_time>
+            named_period => <a_day> | <a_month>
 
-        adjustment -> <amount> <direction> // two minutes before
+            moment -> <adjustment>? <point_in_time>
 
-        amount -> <count> <unit>
+            adjustment -> <amount> <direction> // two minutes before
 
-        point_in_time -> <at_time> | <at_time_on>? <some_day> <at_time>? | <specific_time> | <time>
+            amount -> <count> <unit>
 
-        at_time_on -> ("at")? <time> ("on")?
+            point_in_time -> <at_time> | <at_time_on>? <some_day> <at_time>? | <specific_time> | <time>
 
-        some_day => <specific_day> | <relative_day>
+            at_time_on -> ("at")? <time> ("on")?
 
-        specific_day => <adverb> | <date_with_year>
+            some_day => <specific_day> | <relative_day>
 
-        date_with_year => <n_date> | <a_date>
+            specific_day => <adverb> | <date_with_year>
 
-        n_date -> <year>    r("[./-]") <n_month> r("[./-]") <n_day>
-        n_date -> <year>    r("[./-]") <n_day>   r("[./-]") <n_month>
-        n_date -> <n_month> r("[./-]") <n_day>   r("[./-]") <year>
-        n_date -> <n_day>   r("[./-]") <n_month> r("[./-]") <year>
+            date_with_year => <n_date> | <a_date>
 
-        a_date -> <day_prefix>? <a_month> <o_n_day> (",")? <year>
-        a_date -> <day_prefix>? <o_n_day> <a_month> (",")? <year>
-        a_date -> <day_prefix>? ("the") <o_day> ("of") <a_month> <year>
+            n_date -> <year>    r("[./-]") <n_month> r("[./-]") <n_day>
+            n_date -> <year>    r("[./-]") <n_day>   r("[./-]") <n_month>
+            n_date -> <n_month> r("[./-]") <n_day>   r("[./-]") <year>
+            n_date -> <n_day>   r("[./-]") <n_month> r("[./-]") <year>
 
-        day_prefix => <a_day> (",")?
+            a_date -> <day_prefix>? <a_month> <o_n_day> (",")? <year>
+            a_date -> <day_prefix>? <o_n_day> <a_month> (",")? <year>
+            a_date -> <day_prefix>? ("the") <o_day> ("of") <a_month> <year>
 
-        relative_day => <a_day> | <a_day_in_month>
+            day_prefix => <a_day> (",")?
 
-        at_time -> ("at") <time>
+            relative_day => <a_day> | <a_day_in_month>
 
-        specific_time => <first_time> | <last_time> | <precise_time>
+            at_time -> ("at") <time>
 
-        precise_time -> <n_date> <hour_24>
+            specific_time => <first_time> | <last_time> | <precise_time>
 
-        time -> <hour_12> <am_pm>? | <hour_24> | <named_time>
+            precise_time -> <n_date> <hour_24>
 
-        hour_12 => <h12>
-        hour_12 => <h12> (":") <minute>
-        hour_12 => <h12> (":") <minute> (":") <second>
+            time -> <hour_12> <am_pm>? | <hour_24> | <named_time>
 
-        hour_24 => <h24>
-        hour_24 => <h24> (":") <minute>
-        hour_24 => <h24> (":") <minute> (":") <second>
+            hour_12 => <h12>
+            hour_12 => <h12> (":") <minute>
+            hour_12 => <h12> (":") <minute> (":") <second>
 
-        a_day_in_month => <ordinal_day> | <day_and_month>
+            hour_24 => <h24>
+            hour_24 => <h24> (":") <minute>
+            hour_24 => <h24> (":") <minute> (":") <second>
 
-        ordinal_day   -> <day_prefix>? ("the") <o_day>    // the first
+            a_day_in_month => <ordinal_day> | <day_and_month>
 
-        o_day => <n_ordinal> | <a_ordinal> | <roman>
+            ordinal_day   -> <day_prefix>? ("the") <o_day>    // the first
 
-        day_and_month -> <n_month> r("[./-]") <n_day>     // 5-6
-        day_and_month -> <a_month> ("the")? <o_n_day>     // June 5, June 5th, June fifth, June the fifth
-        day_and_month -> ("the")? <o_day> ("of")? <a_month> // the 5th of June, the fifth of June
+            o_day => <n_ordinal> | <a_ordinal> | <roman>
 
-        o_n_day => <n_day> | <o_day>
+            day_and_month -> <n_month> r("[./-]") <n_day>     // 5-6
+            day_and_month -> <a_month> ("the")? <o_n_day>     // June 5, June 5th, June fifth, June the fifth
+            day_and_month -> ("the")? <o_day> ("of")? <a_month> // the 5th of June, the fifth of June
 
-        // terminal patterns
-        // these are organized into single-line and multi-line patterns, with each group alphabetized
+            o_n_day => <n_day> | <o_day>
 
-        a_count         => [["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]]
-        a_single        => [["a", "an"]]
-        adverb          => [["now", "today", "tomorrow", "yesterday"]]
-        am_pm           => (?-ib) [["am", "AM", "pm", "PM", "a.m.", "A.M.", "p.m.", "P.M."]]
-        bce             => (?-ib) [["bce", "b.c.e.", "bc", "b.c.", "BCE", "B.C.E.", "BC", "B.C."]]
-        beginning       => [["beginning", "start"]]
-        ce              => (?-ib) [["ce", "c.e.", "ad", "a.d.", "CE", "C.E.", "AD", "A.D."]]
-        direction       -> [["before", "after", "around", "before and after"]]
-        displacement    => [["week", "day", "hour", "minute", "second"]] ("s")?   // not handling variable-width periods like months or years
-        end             => ("end")
-        from_now        => [["from now"]]
-        ago             => [["ago"]]
-        h12             => (?-B) [(1..=12).into_iter().collect::<Vec<_>>()]
-        h24             => [(1..=24).into_iter().flat_map(|i| vec![format!("{}", i), format!("{:02}", i)]).collect::<Vec<_>>()]
-        minute          => (?-B) [ (0..60).into_iter().map(|i| format!("{:02}", i)).collect::<Vec<_>>() ]
-        modifier        => [["the", "this", "last", "next"]]
-        named_time      => [["noon", "midnight"]]
-        n_year          => r(r"\b(?:[1-9][0-9]{0,4}|0)\b")
-        roman           => [["nones", "ides", "kalends"]]
-        since           => [["since", "after"]]
-        unit            => [["week", "day", "hour", "minute", "second"]] ("s")? // the same as displacement- one is for adjustments
-        universal       => [["always", "ever", "all time", "forever", "from beginning to end", "from the beginning to the end"]]
-        up_to           => [["to", "until", "up to", "till"]]
-        second          => (?-B) [ (0..60).into_iter().map(|i| format!("{:02}", i)).collect::<Vec<_>>() ]
-        suffix_year     => r(r"\b[1-9][0-9]{0,4}")
-        through         => [["up through", "through", "thru"]] | r("-+")
-        in_or_at        => [["in", "after"]]
+            // terminal patterns
+            // these are organized into single-line and multi-line patterns, with each group alphabetized
 
-        a_day => (?-i) [["M", "T", "W", "R", "F", "S", "U"]]
-        a_day => [
-                "Sunday Monday Tuesday Wednesday Thursday Friday Saturday Tues Weds Thurs Tues. Weds. Thurs."
-                    .split(" ")
-                    .into_iter()
-                    .flat_map(|w| vec![
-                        w.to_string(),
-                        w[0..2].to_string(),
-                        w[0..3].to_string(),
-                        format!("{}.", w[0..2].to_string()),
-                        format!("{}.", w[0..3].to_string()),
-                    ])
-                    .collect::<Vec<_>>()
-            ]
-        a_month => [
-                "January February March April May June July August September October November December"
-                     .split(" ")
-                     .into_iter()
-                     .flat_map(|w| vec![w.to_string(), w[0..3].to_string()])
-                     .collect::<Vec<_>>()
-            ]
-        a_ordinal => [[
-                "first",
-                "second",
-                "third",
-                "fourth",
-                "fifth",
-                "sixth",
-                "seventh",
-                "eighth",
-                "ninth",
-                "tenth",
-                "eleventh",
-                "twelfth",
-                "thirteenth",
-                "fourteenth",
-                "fifteenth",
-                "sixteenth",
-                "seventeenth",
-                "eighteenth",
-                "nineteenth",
-                "twentieth",
-                "twenty-first",
-                "twenty-second",
-                "twenty-third",
-                "twenty-fourth",
-                "twenty-fifth",
-                "twenty-sixth",
-                "twenty-seventh",
-                "twenty-eighth",
-                "twenty-ninth",
-                "thirtieth",
-                "thirty-first"
-            ]]
-        first_time => [[
-                "the beginning",
-                "the beginning of time",
-                "the first moment",
-                "the start",
-                "the very start",
-                "the first instant",
-                "the dawn of time",
-                "the big bang",
-                "the birth of the universe",
-            ]]
-        last_time => [[
-                "the end",
-                "the end of time",
-                "the very end",
-                "the last moment",
-                "eternity",
-                "infinity",
-                "doomsday",
-                "the crack of doom",
-                "armageddon",
-                "ragnarok",
-                "the big crunch",
-                "the heat death of the universe",
-                "doom",
-                "death",
-                "perdition",
-                "the last hurrah",
-                "ever after",
-                "the last syllable of recorded time",
-            ]]
-        n_day => [
-                (1..=31)
-                    .into_iter()
-                    .flat_map(|i| vec![i.to_string(), format!("{:02}", i)])
-                    .collect::<Vec<_>>()
-            ]
-        n_month => [
-                (1..12)
-                    .into_iter()
-                    .flat_map(|i| vec![format!("{:02}", i), format!("{}", i)])
-                    .collect::<Vec<_>>()
-            ]
-        n_ordinal => [[
-                "1st",
-                "2nd",
-                "3rd",
-                "4th",
-                "5th",
-                "6th",
-                "7th",
-                "8th",
-                "9th",
-                "10th",
-                "11th",
-                "12th",
-                "13th",
-                "14th",
-                "15th",
-                "16th",
-                "17th",
-                "18th",
-                "19th",
-                "20th",
-                "21st",
-                "22nd",
-                "23rd",
-                "24th",
-                "25th",
-                "26th",
-                "27th",
-                "28th",
-                "29th",
-                "30th",
-                "31st",
-            ]]
-        short_year => [
-                (0..=99)
-                    .into_iter()
-                    .flat_map(|i| vec![format!("'{:02}", i), format!("{:02}", i)])
-                    .collect::<Vec<_>>()
-            ]
-    };
-}
+            a_count         => [["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]]
+            a_single        => [["a", "an"]]
+            adverb          => [["now", "today", "tomorrow", "yesterday"]]
+            am_pm           => (?-ib) [["am", "AM", "pm", "PM", "a.m.", "A.M.", "p.m.", "P.M."]]
+            bce             => (?-ib) [["bce", "b.c.e.", "bc", "b.c.", "BCE", "B.C.E.", "BC", "B.C."]]
+            beginning       => [["beginning", "start"]]
+            ce              => (?-ib) [["ce", "c.e.", "ad", "a.d.", "CE", "C.E.", "AD", "A.D."]]
+            direction       -> [["before", "after", "around", "before and after"]]
+            displacement    => [["week", "day", "hour", "minute", "second"]] ("s")?   // not handling variable-width periods like months or years
+            end             => ("end")
+            from_now        => [["from now"]]
+            ago             => [["ago"]]
+            h12             => (?-B) [(1..=12).collect::<Vec<_>>()]
+            h24             => [(1..=24).flat_map(|i| vec![format!("{i}"), format!("{i:02}")]).collect::<Vec<_>>()]
+            minute          => (?-B) [ (0..60).map(|i| format!("{i:02}")).collect::<Vec<_>>() ]
+            modifier        => [["the", "this", "last", "next"]]
+            named_time      => [["noon", "midnight"]]
+            n_year          => r(r"\b(?:[1-9][0-9]{0,4}|0)\b")
+            roman           => [["nones", "ides", "kalends"]]
+            since           => [["since", "after"]]
+            unit            => [["week", "day", "hour", "minute", "second"]] ("s")? // the same as displacement- one is for adjustments
+            universal       => [["always", "ever", "all time", "forever", "from beginning to end", "from the beginning to the end"]]
+            up_to           => [["to", "until", "up to", "till"]]
+            second          => (?-B) [ (0..60).map(|i| format!("{i:02}")).collect::<Vec<_>>() ]
+            suffix_year     => r(r"\b[1-9][0-9]{0,4}")
+            through         => [["up through", "through", "thru"]] | r("-+")
+            in_or_at        => [["in", "after"]]
 
-lazy_static! {
-    #[doc(hidden)]
-    pub static ref MATCHER: Matcher = GRAMMAR.matcher().unwrap();
-}
+            a_day => (?-i) [["M", "T", "W", "R", "F", "S", "U"]]
+            a_day => [
+                    "Sunday Monday Tuesday Wednesday Thursday Friday Saturday Tues Weds Thurs Tues. Weds. Thurs."
+                        .split(" ")
+                        .flat_map(|w| vec![
+                            w.to_string(),
+                            w[0..2].to_string(),
+                            w[0..3].to_string(),
+                            format!("{}.", w[0..2].to_string()),
+                            format!("{}.", w[0..3].to_string()),
+                        ])
+                        .collect::<Vec<_>>()
+                ]
+            a_month => [
+                    "January February March April May June July August September October November December"
+                         .split(" ")
+                         .flat_map(|w| vec![w.to_string(), w[0..3].to_string()])
+                         .collect::<Vec<_>>()
+                ]
+            a_ordinal => [[
+                    "first",
+                    "second",
+                    "third",
+                    "fourth",
+                    "fifth",
+                    "sixth",
+                    "seventh",
+                    "eighth",
+                    "ninth",
+                    "tenth",
+                    "eleventh",
+                    "twelfth",
+                    "thirteenth",
+                    "fourteenth",
+                    "fifteenth",
+                    "sixteenth",
+                    "seventeenth",
+                    "eighteenth",
+                    "nineteenth",
+                    "twentieth",
+                    "twenty-first",
+                    "twenty-second",
+                    "twenty-third",
+                    "twenty-fourth",
+                    "twenty-fifth",
+                    "twenty-sixth",
+                    "twenty-seventh",
+                    "twenty-eighth",
+                    "twenty-ninth",
+                    "thirtieth",
+                    "thirty-first"
+                ]]
+            first_time => [[
+                    "the beginning",
+                    "the beginning of time",
+                    "the first moment",
+                    "the start",
+                    "the very start",
+                    "the first instant",
+                    "the dawn of time",
+                    "the big bang",
+                    "the birth of the universe",
+                ]]
+            last_time => [[
+                    "the end",
+                    "the end of time",
+                    "the very end",
+                    "the last moment",
+                    "eternity",
+                    "infinity",
+                    "doomsday",
+                    "the crack of doom",
+                    "armageddon",
+                    "ragnarok",
+                    "the big crunch",
+                    "the heat death of the universe",
+                    "doom",
+                    "death",
+                    "perdition",
+                    "the last hurrah",
+                    "ever after",
+                    "the last syllable of recorded time",
+                ]]
+            n_day => [
+                    (1..=31)
+                        .flat_map(|i| vec![i.to_string(), format!("{i:02}")])
+                        .collect::<Vec<_>>()
+                ]
+            n_month => [
+                    (1..12)
+                        .flat_map(|i| vec![format!("{i:02}"), format!("{i}")])
+                        .collect::<Vec<_>>()
+                ]
+            n_ordinal => [[
+                    "1st",
+                    "2nd",
+                    "3rd",
+                    "4th",
+                    "5th",
+                    "6th",
+                    "7th",
+                    "8th",
+                    "9th",
+                    "10th",
+                    "11th",
+                    "12th",
+                    "13th",
+                    "14th",
+                    "15th",
+                    "16th",
+                    "17th",
+                    "18th",
+                    "19th",
+                    "20th",
+                    "21st",
+                    "22nd",
+                    "23rd",
+                    "24th",
+                    "25th",
+                    "26th",
+                    "27th",
+                    "28th",
+                    "29th",
+                    "30th",
+                    "31st",
+                ]]
+            short_year => [
+                    (0..=99)
+                        .flat_map(|i| vec![format!("'{i:02}"), format!("{i:02}")])
+                        .collect::<Vec<_>>()
+                ]
+    }
+});
+
+#[doc(hidden)]
+pub static MATCHER: LazyLock<Matcher> = LazyLock::new(|| GRAMMAR.matcher().unwrap());
 
 /// Simply returns whether the given phrase is parsable as a time expression. This is slightly
 /// more efficient than `parse(expression, None).is_ok()` as no parse tree is generated.
@@ -499,7 +487,6 @@ lazy_static! {
 /// # Examples
 ///
 /// ```rust
-/// # extern crate two_timer;
 /// # use two_timer::{parsable};
 /// let copacetic = parsable("5/6/69");
 /// ```
@@ -515,7 +502,6 @@ pub fn parsable(phrase: &str) -> bool {
 /// # Examples
 ///
 /// ```rust
-/// # extern crate two_timer;
 /// # use two_timer::{parse, Config};
 /// let (reference_time, _, _) = parse("5/6/69", None).unwrap();
 /// ```
@@ -526,8 +512,7 @@ pub fn parse<T: TimeZone>(
     let parse = MATCHER.parse(phrase);
     if parse.is_none() {
         return Err(TimeError::Parse(format!(
-            "could not parse \"{}\" as a time expression",
-            phrase
+            "could not parse \"{phrase}\" as a time expression"
         )));
     }
 
@@ -570,7 +555,8 @@ pub fn parse<T: TimeZone>(
                         if t > config.now {
                             Err(TimeError::Misordered(format!(
                                 "the inferred times, {} and {}, are misordered",
-                                t.naive_local(), config.now.naive_local()
+                                t.naive_local(),
+                                config.now.naive_local()
                             )))
                         } else {
                             Ok((t, config.now.clone(), false))
@@ -590,7 +576,8 @@ pub fn parse<T: TimeZone>(
                     if t > config.now {
                         Err(TimeError::Misordered(format!(
                             "the inferred times, {} and {}, are misordered",
-                            t.naive_local(), config.now.naive_local()
+                            t.naive_local(),
+                            config.now.naive_local()
                         )))
                     } else {
                         Ok((t, config.now.clone(), false))
@@ -755,12 +742,13 @@ impl<T: TimeZone> Config<T> {
     /// # Examples
     ///
     /// ```rust
-    /// # extern crate two_timer;
     /// # use two_timer::Config;
     /// println!("{}", Config::new().first_moment()); // -262144-01-01 00:00:00
     /// ```
     pub fn first_moment(&self) -> DateTime<T> {
-        chrono::MIN_DATE.with_timezone(&self.now.timezone()).and_hms_milli(0, 0, 0, 0)
+        chrono::MIN_DATE
+            .with_timezone(&self.now.timezone())
+            .and_hms_milli(0, 0, 0, 0)
     }
 
     /// The moment regarded as the end of time.
@@ -768,13 +756,14 @@ impl<T: TimeZone> Config<T> {
     /// # Examples
     ///
     /// ```rust
-    /// # extern crate two_timer;
     /// # use two_timer::last_moment;
     /// # use chrono::Local;
     /// println!("{}", Config::new().last_moment()); // -262144-01-01 00:00:00
     /// ```
     pub fn last_moment(&self) -> DateTime<T> {
-        chrono::MAX_DATE.with_timezone(&self.now.timezone()).and_hms_milli(23, 59, 59, 999)
+        chrono::MAX_DATE
+            .with_timezone(&self.now.timezone())
+            .and_hms_milli(23, 59, 59, 999)
     }
 
     pub(crate) fn ymd_opt(&self, year: i32, month: u32, day: u32) -> Option<Date<T>> {
@@ -818,11 +807,7 @@ impl TimeError {
 // for the end time, if the span is less than a day, use the first, otherwise use the second
 // e.g., Monday through Friday at 3 PM should end at 3 PM, but Monday through Friday should end at the end of Friday
 fn pick_terminus<T: TimeZone>(d1: DateTime<T>, d2: DateTime<T>, through: bool) -> DateTime<T> {
-    if through {
-        d2
-    } else {
-        d1
-    }
+    if through { d2 } else { d1 }
 }
 
 fn specific(m: &Match) -> bool {
@@ -835,8 +820,7 @@ fn n_date<T: TimeZone>(date: &Match, config: &Config<T>) -> Result<Date<T>, Time
     let day = n_day(date);
     match config.ymd_opt(year, month, day) {
         None => Err(TimeError::ImpossibleDate(format!(
-            "cannot construct date with year {}, month {}, and day {}",
-            year, month, day
+            "cannot construct date with year {year}, month {month}, and day {day}"
         ))),
         Some(d) => Ok(d),
     }
@@ -856,7 +840,7 @@ fn handle_specific_day<T: TimeZone>(
     }
     let time = times.pop();
     if let Some(adverb) = m.name("adverb") {
-        return match adverb.as_str().chars().nth(0).expect("empty string") {
+        return match adverb.as_str().chars().next().expect("empty string") {
             // now
             'n' | 'N' => Ok(moment_and_time(config, time)),
             't' | 'T' => match adverb.as_str().chars().nth(2).expect("impossible string") {
@@ -864,24 +848,24 @@ fn handle_specific_day<T: TimeZone>(
                 'd' | 'D' => Ok(moment_and_time(&config.clone().period(Period::Day), time)),
                 // tomorrow
                 'm' | 'M' => {
-                    let new_config = config.clone().now(now + Duration::days(1)).period(Period::Day);
+                    let new_config = config
+                        .clone()
+                        .now(now + Duration::days(1))
+                        .period(Period::Day);
 
-                    Ok(moment_and_time(
-                        &new_config,
-                        time,
-                    ))
-                },
+                    Ok(moment_and_time(&new_config, time))
+                }
                 _ => unreachable!(),
             },
             // yesterday
             'y' | 'Y' => {
-                let new_config = config.clone().now(now - Duration::days(1)).period(Period::Day);
+                let new_config = config
+                    .clone()
+                    .now(now - Duration::days(1))
+                    .period(Period::Day);
 
-                Ok(moment_and_time(
-                    &new_config,
-                    time,
-                ))
-            },
+                Ok(moment_and_time(&new_config, time))
+            }
             _ => unreachable!(),
         };
     }
@@ -893,10 +877,7 @@ fn handle_specific_day<T: TimeZone>(
                     let d1 = d1.and_hms(0, 0, 0);
                     let new_config = config.clone().now(d1).period(Period::Day);
 
-                    Ok(moment_and_time(
-                        &new_config,
-                        time,
-                    ))
+                    Ok(moment_and_time(&new_config, time))
                 }
             };
         }
@@ -911,8 +892,7 @@ fn handle_specific_day<T: TimeZone>(
             let d_opt = config.ymd_opt(year, month, day);
             return match d_opt {
                 None => Err(TimeError::ImpossibleDate(format!(
-                    "cannot construct date with year {}, month {}, and day {}",
-                    year, month, day
+                    "cannot construct date with year {year}, month {month}, and day {day}"
                 ))),
                 Some(d1) => {
                     if let Some(wd) = date.name("a_day") {
@@ -921,10 +901,7 @@ fn handle_specific_day<T: TimeZone>(
                             let d1 = d1.and_hms(0, 0, 0);
                             let new_config = config.clone().now(d1).period(Period::Day);
 
-                            Ok(moment_and_time(
-                                &new_config,
-                                time,
-                            ))
+                            Ok(moment_and_time(&new_config, time))
                         } else {
                             Err(TimeError::Weekday(format!(
                                 "the weekday of year {}, month {}, day {} is not {}",
@@ -938,10 +915,7 @@ fn handle_specific_day<T: TimeZone>(
                         let d1 = d1.and_hms(0, 0, 0);
                         let new_config = config.clone().now(d1).period(Period::Day);
 
-                        Ok(moment_and_time(
-                            &new_config,
-                            time,
-                        ))
+                        Ok(moment_and_time(&new_config, time))
                     }
                 }
             };
@@ -962,7 +936,7 @@ fn handle_specific_period<T: TimeZone>(
             .unwrap()
             .as_str()
             .chars()
-            .nth(0)
+            .next()
             .unwrap()
         {
             'w' | 'W' => (Duration::weeks(count), Period::Week),
@@ -986,17 +960,17 @@ fn handle_specific_period<T: TimeZone>(
         return Ok(span);
     }
     if let Some(moment) = moment.name("month_and_year") {
-        let y = year(moment, &config);
+        let y = year(moment, config);
         let m = a_month(moment);
-        return config.ymd_opt(y, m, 1).map(|d1| {
+        return config
+            .ymd_opt(y, m, 1)
+            .map(|d1| {
                 let d1 = d1.and_hms(0, 0, 0);
                 let new_config = config.clone().now(d1).period(Period::Month);
 
-                Ok(moment_and_time(
-                    &new_config,
-                    None,
-                ))
-        }).unwrap()
+                Ok(moment_and_time(&new_config, None))
+            })
+            .unwrap();
     }
     if let Some(moment) = moment.name("modified_period") {
         let modifier = PeriodModifier::from_match(moment.name("modifier"));
@@ -1033,8 +1007,11 @@ fn handle_specific_period<T: TimeZone>(
                 Ok(moment_to_period(d, &Period::Week, config))
             }
             ModifiablePeriod::Weekend => {
-                let (_, d2) =
-                    moment_to_period(config.now.clone(), &Period::Week, &config.clone().monday_starts_week(true));
+                let (_, d2) = moment_to_period(
+                    config.now.clone(),
+                    &Period::Week,
+                    &config.clone().monday_starts_week(true),
+                );
                 let d2 = match modifier {
                     PeriodModifier::Next => d2 + Duration::days(7),
                     PeriodModifier::Last => d2 - Duration::days(7),
@@ -1152,11 +1129,15 @@ fn handle_specific_time<T: TimeZone>(
             }
         };
     }
-    return if moment.has("first_time") {
-        Ok(moment_to_period(config.first_moment(), &config.period, config))
+    if moment.has("first_time") {
+        Ok(moment_to_period(
+            config.first_moment(),
+            &config.period,
+            config,
+        ))
     } else {
         Ok((config.last_moment(), config.last_moment()))
-    };
+    }
 }
 
 fn handle_one_time<T: TimeZone>(
@@ -1179,7 +1160,10 @@ fn handle_one_time<T: TimeZone>(
 }
 
 // add time to a date
-fn moment_and_time<T: TimeZone>(config: &Config<T>, daytime: Option<&Match>) -> (DateTime<T>, DateTime<T>) {
+fn moment_and_time<T: TimeZone>(
+    config: &Config<T>,
+    daytime: Option<&Match>,
+) -> (DateTime<T>, DateTime<T>) {
     if let Some(daytime) = daytime {
         let (hour, minute, second, is_midnight) = time(daytime);
         let mut m = config
@@ -1257,12 +1241,10 @@ fn relative_moment<T: TimeZone>(
             } else {
                 other_time.year()
             }
+        } else if month < other_time.month() {
+            other_time.year() + 1
         } else {
-            if month < other_time.month() {
-                other_time.year() + 1
-            } else {
-                other_time.year()
-            }
+            other_time.year()
         };
         let d = config.ymd(year, month, 1).and_hms(0, 0, 0);
         let (d1, d2) = moment_to_period(d, &Period::Month, config);
@@ -1295,16 +1277,12 @@ fn month_and_a_day<T: TimeZone>(
         let mut year = config.now.year();
         let mut month = other_time.month();
         let day = o_day(m, month);
-        let wd = if let Some(a_day) = m.name("a_day") {
-            Some(weekday(a_day.as_str()))
-        } else {
-            None
-        };
+        let wd = m.name("a_day").map(|a_day| weekday(a_day.as_str()));
         // search backwards through the calendar for a possible day
         for _ in 0..4 * 7 * 12 {
             if let Some(d) = config.ymd_opt(year, month, day) {
                 if wd.is_none() || d.weekday() == wd.unwrap() {
-                    return Ok(d.into());
+                    return Ok(d);
                 }
             }
             if month == 1 {
@@ -1335,15 +1313,13 @@ fn month_and_a_day<T: TimeZone>(
     };
     let year = if before {
         config.now.year()
+    } else if month < other_time.month() {
+        other_time.year() + 1
     } else {
-        if month < other_time.month() {
-            other_time.year() + 1
-        } else {
-            other_time.year()
-        }
+        other_time.year()
     };
     match config.ymd_opt(year, month, day) {
-        Some(d) => Ok(d.into()),
+        Some(d) => Ok(d),
         None => Err(TimeError::ImpossibleDate(format!(
             "could not construct date from {} with year {}, month {}, and day {}",
             m.as_str(),
@@ -1395,33 +1371,25 @@ fn a_month(m: &Match) -> u32 {
 // last parameter is basically whether the value returned is for "midnight", which requires special handling
 fn time(m: &Match) -> (u32, u32, u32, bool) {
     if let Some(m) = m.name("named_time") {
-        return match m.as_str().chars().nth(0).unwrap() {
+        return match m.as_str().chars().next().unwrap() {
             'n' | 'N' => (12, 0, 0, false),
             _ => (0, 0, 0, true),
         };
     }
     let hour = if let Some(hour_24) = m.name("hour_24") {
         let hour = s_to_n(hour_24.name("h24").unwrap().as_str());
-        if hour == 24 {
-            0
-        } else {
-            hour
-        }
+        if hour == 24 { 0 } else { hour }
     } else if let Some(hour_12) = m.name("hour_12") {
         let mut hour = s_to_n(hour_12.name("h12").unwrap().as_str());
         hour = if let Some(am_pm) = m.name("am_pm") {
-            match am_pm.as_str().chars().nth(0).expect("empty string") {
+            match am_pm.as_str().chars().next().expect("empty string") {
                 'a' | 'A' => hour,
                 _ => hour + 12,
             }
         } else {
             hour
         };
-        if hour == 24 {
-            0
-        } else {
-            hour
-        }
+        if hour == 24 { 0 } else { hour }
     } else {
         unreachable!()
     };
@@ -1439,9 +1407,7 @@ fn time(m: &Match) -> (u32, u32, u32, bool) {
 }
 
 fn n_month(m: &Match) -> u32 {
-    lazy_static! {
-        static ref MONTH: Regex = Regex::new(r"\A0?(\d{1,2})\z").unwrap();
-    }
+    static MONTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A0?(\d{1,2})\z").unwrap());
     let cap = MONTH.captures(m.name("n_month").unwrap().as_str()).unwrap();
     cap[1].parse::<u32>().unwrap()
 }
@@ -1459,14 +1425,12 @@ fn year<T: TimeZone>(m: &Match, config: &Config<T>) -> i32 {
                 // this century
                 config.now.year() - this_year + y
             }
+        } else if this_year > y {
+            // next century
+            config.now.year() - this_year + 100 + y
         } else {
-            if this_year > y {
-                // next century
-                config.now.year() - this_year + 100 + y
-            } else {
-                // this century
-                config.now.year() - this_year + y
-            }
+            // this century
+            config.now.year() - this_year + y
         }
     } else if let Some(suffix) = year.name("year_suffix") {
         let y = s_to_n(year.name("suffix_year").unwrap().as_str()) as i32;
@@ -1477,7 +1441,7 @@ fn year<T: TimeZone>(m: &Match, config: &Config<T>) -> i32 {
         }
     } else {
         let y = s_to_n(year.name("n_year").unwrap().as_str()) as i32;
-        if year.as_str().chars().nth(0).expect("unreachable") == '-' {
+        if year.as_str().chars().next().expect("unreachable") == '-' {
             -y
         } else {
             y
@@ -1486,9 +1450,7 @@ fn year<T: TimeZone>(m: &Match, config: &Config<T>) -> i32 {
 }
 
 fn s_to_n(s: &str) -> u32 {
-    lazy_static! {
-        static ref S_TO_N: Regex = Regex::new(r"\A[\D0]*(\d+)\z").unwrap();
-    }
+    static S_TO_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\D0]*(\d+)\z").unwrap());
     S_TO_N.captures(s).unwrap()[1].parse::<u32>().unwrap()
 }
 
@@ -1505,7 +1467,7 @@ fn o_day(m: &Match, month: u32) -> u32 {
         s[0..s.len() - 2].parse::<u32>().unwrap()
     } else {
         // roman
-        match s.chars().nth(0).expect("empty string") {
+        match s.chars().next().expect("empty string") {
             'n' | 'N' => {
                 // nones
                 match month {
@@ -1527,7 +1489,7 @@ fn o_day(m: &Match, month: u32) -> u32 {
 
 // converts the ordinals up to thirty-first
 fn ordinal(s: &str) -> u32 {
-    match s.chars().nth(0).expect("empty string") {
+    match s.chars().next().expect("empty string") {
         'f' | 'F' => {
             match s.chars().nth(1).expect("too short") {
                 'i' | 'I' => {
@@ -1649,17 +1611,22 @@ fn moment_to_period<T: TimeZone>(
                 } else {
                     now.weekday().num_days_from_sunday()
                 };
-                let d1 = config.ymd(now.year(), now.month(), now.day()).and_hms(0, 0, 0)
+                let d1 = config
+                    .ymd(now.year(), now.month(), now.day())
+                    .and_hms(0, 0, 0)
                     - Duration::days(offset as i64);
                 (d1.clone(), d1 + Duration::days(7))
             }
             Period::Day => {
-                let d1 = config.ymd(now.year(), now.month(), now.day()).and_hms(0, 0, 0);
+                let d1 = config
+                    .ymd(now.year(), now.month(), now.day())
+                    .and_hms(0, 0, 0);
                 (d1.clone(), d1 + Duration::days(1))
             }
             Period::Hour => {
-                let d1 =
-                    config.ymd(now.year(), now.month(), now.day()).and_hms(now.hour(), 0, 0);
+                let d1 = config
+                    .ymd(now.year(), now.month(), now.day())
+                    .and_hms(now.hour(), 0, 0);
                 (d1.clone(), d1 + Duration::hours(1))
             }
             Period::Minute => {
@@ -1696,7 +1663,7 @@ enum Period {
 }
 
 fn weekday(s: &str) -> Weekday {
-    match s.chars().nth(0).expect("empty string") {
+    match s.chars().next().expect("empty string") {
         'm' | 'M' => Weekday::Mon,
         't' | 'T' => {
             if s.len() == 1 {
@@ -1737,7 +1704,7 @@ fn adjust<T: TimeZone>(d1: DateTime<T>, d2: DateTime<T>, m: &Match) -> (DateTime
             .unwrap()
             .as_str()
             .chars()
-            .nth(0)
+            .next()
             .unwrap()
         {
             'w' | 'W' => Duration::weeks(count),
@@ -1747,7 +1714,7 @@ fn adjust<T: TimeZone>(d1: DateTime<T>, d2: DateTime<T>, m: &Match) -> (DateTime
             _ => Duration::seconds(count),
         };
         let direction = adjustment.name("direction").unwrap().as_str();
-        match direction.chars().nth(0).unwrap() {
+        match direction.chars().next().unwrap() {
             'b' | 'B' => {
                 if direction.len() == 6 {
                     // before
@@ -1782,7 +1749,7 @@ fn count(m: &Match) -> u32 {
         1
     } else if m.has("a_count") {
         // cardinal numbers
-        match s.chars().nth(0).expect("impossibly short") {
+        match s.chars().next().expect("impossibly short") {
             'o' | 'O' => 1,
             't' | 'T' => match s.chars().nth(1).expect("impossibly short") {
                 'w' | 'W' => 2,

@@ -1,4 +1,4 @@
-extern crate two_timer;
+use two_timer;
 
 // for timing the cost savings of using a serialized matcher
 fn main() {
